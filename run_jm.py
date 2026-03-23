@@ -1,13 +1,17 @@
 """
 ══════════════════════════════════════════════════════════════
-  TELEGRAM -> MT5 SIGNAL COPIER v2.2 — JM_LIVE
+  TELEGRAM -> MT5 SIGNAL COPIER v2.3 — JM_LIVE
   
   Reads signals from Telegram, places 3 trades per signal
   with split TPs and prop firm risk management.
   
   ENTRY LOGIC:
   - Price within 2 pips of signal -> MARKET ORDER (instant)
-  - Price outside 2 pips -> LIMIT ORDER (auto-cancel after 2 minutes)
+  - Price needs to retrace to signal -> LIMIT ORDER (auto-cancel after 2 minutes)
+  - Price needs to move through signal -> STOP ORDER (auto-cancel after 2 minutes)
+  
+  LOT SIZING:
+  - Based on INITIAL capital (not current equity) for consistent risk
   
   SETUP:
     pip install telethon MetaTrader5
@@ -39,18 +43,18 @@ if sys.platform == "win32":
 # ┌─────────────────────────────────────────────────────────┐
 # │  CHANGE THESE 4 LINES WHEN COPYING TO THE OTHER SCRIPT  │
 # └─────────────────────────────────────────────────────────┘
-ACCOUNT_KEY      = "JM_LIVE"                  # ← "PROP_FIRM_1" for the other
-SESSION_NAME     = "copier_session_jm"        # ← "copier_session_pf" for the other
-LOG_FILE         = "copier_log_jm.txt"        # ← "copier_log_pf.txt" for the other
-CSV_FILE         = "trade_journal_jm.csv"     # ← "trade_journal_pf.csv" for the other
-
+ACCOUNT_KEY      = "JM_LIVE"              # was "JM_LIVE"
+SESSION_NAME     = "copier_session_pf"        # was "copier_session_jm"
+LOG_FILE         = "copier_log_pf.txt"        # was "copier_log_jm.txt"
+CSV_FILE         = "trade_journal_pf.csv"     # was "trade_journal_jm.csv"
+GROUP_NAME       = "Verity"  
 # --- Telegram ---
 API_ID = config.API_ID
 API_HASH = config.API_HASH
 PHONE_NUMBER = config.PHONE_NUMBER
 
 # Signal groups -- list of chat IDs to monitor
-SIGNAL_GROUPS = config.SIGNAL_GROUPS
+SIGNAL_GROUPS = config.SIGNAL_GROUPS[GROUP_NAME]
 
 # --- MT5 ---
 MT5_PATH     = config.ACCOUNTS[ACCOUNT_KEY]["path"]
@@ -59,10 +63,10 @@ MT5_PASSWORD = config.ACCOUNTS[ACCOUNT_KEY]["password"]
 MT5_SERVER   = config.ACCOUNTS[ACCOUNT_KEY]["server"]
 
 # --- Risk Management ---
-RISK_PER_SIGNAL = 5.0                 # Total risk % per signal (split across 3 TPs)
-MAX_DAILY_LOSS_PCT = 3.0               # Stop trading if daily loss hits this %
-MAX_DRAWDOWN_PCT = 6.0                 # Kill bot if account drops this % from start
-MAX_SIGNALS_PER_DAY = 8                # Max signals to copy per day
+RISK_PER_SIGNAL = 10.0                 # Total risk % per signal (split across 3 TPs)
+MAX_DAILY_LOSS_PCT = 25.0               # Stop trading if daily loss hits this %
+MAX_DRAWDOWN_PCT = 25.0                 # Kill bot if account drops this % from start
+MAX_SIGNALS_PER_DAY = 80                # Max signals to copy per day
 MAX_SPREAD_POINTS = 50                 # Skip if spread exceeds this
 
 # --- Symbols ---
@@ -253,7 +257,7 @@ class MT5Executor:
             log.error("Failed to get account info")
             return False
 
-        self.initial_balance = account.balance
+        self.initial_balance = 500.00  # account.balance
         self.initialized = True
 
         log.info(f"MT5 Connected | Account: {account.login} | "
@@ -314,8 +318,9 @@ class MT5Executor:
         if not account or not info or sl_distance <= 0:
             return info.volume_min if info else 0.01
 
-        equity = account.equity
-        risk_money = equity * risk_pct / 100.0
+        # Use INITIAL balance (not current equity) for consistent lot sizing
+        # This prevents "win small / lose big" drift as equity fluctuates
+        risk_money = self.initial_balance * risk_pct / 100.0
 
         tick_value = info.trade_tick_value
         tick_size = info.trade_tick_size
@@ -400,23 +405,41 @@ class MT5Executor:
         point = info.point
         digits = info.digits
 
-        # ── Determine entry method ──
+        # ── Determine entry method: MARKET / LIMIT / STOP ──
+        # Market: price is within 2 pips of signal entry
+        # Limit:  price needs to retrace TO the entry (e.g. BUY and price is above entry)
+        # Stop:   price needs to move THROUGH the entry (e.g. BUY and price is below entry)
         if direction == "BUY":
             current = tick.ask
-            use_market = (current <= entry + 50 * point)  # 2 pips buffer
+            diff = current - entry  # positive = price above entry, negative = below
+            if abs(diff) <= 50 * point:
+                order_mode = "MARKET"
+            elif diff > 0:
+                order_mode = "LIMIT"   # Price above entry -> BUY LIMIT (wait for drop)
+            else:
+                order_mode = "STOP"    # Price below entry -> BUY STOP (wait for rise)
         else:
             current = tick.bid
-            use_market = (current >= entry - 50 * point)  # 2 pips buffer
+            diff = entry - current  # positive = price below entry, negative = above
+            if abs(diff) <= 50 * point:
+                order_mode = "MARKET"
+            elif diff > 0:
+                order_mode = "LIMIT"   # Price below entry -> SELL LIMIT (wait for rise)
+            else:
+                order_mode = "STOP"    # Price above entry -> SELL STOP (wait for drop)
 
         num_trades = len(tps)
         risk_per_trade = RISK_PER_SIGNAL / num_trades
         sl_distance = abs(entry - sl)
 
-        if use_market:
+        if order_mode == "MARKET":
             log.info(f"SIGNAL: {direction} {symbol} @ {entry} | MARKET ORDER | "
                      f"SL: {sl} | TPs: {tps} | Risk/trade: {risk_per_trade:.3f}%")
-        else:
+        elif order_mode == "LIMIT":
             log.info(f"SIGNAL: {direction} {symbol} @ {entry} | LIMIT ORDER (2min expiry) | "
+                     f"Current: {current} | SL: {sl} | TPs: {tps}")
+        else:
+            log.info(f"SIGNAL: {direction} {symbol} @ {entry} | STOP ORDER (2min expiry) | "
                      f"Current: {current} | SL: {sl} | TPs: {tps}")
 
         trades_placed = 0
@@ -428,23 +451,33 @@ class MT5Executor:
         for i, tp in enumerate(tps):
             lots = self._calc_lots(symbol, sl_distance, risk_per_trade)
 
-            if use_market:
+            if order_mode == "MARKET":
                 # Market order -- price is within range
                 price = tick.ask if direction == "BUY" else tick.bid
                 action = mt5.TRADE_ACTION_DEAL
                 order_type = mt5.ORDER_TYPE_BUY if direction == "BUY" else mt5.ORDER_TYPE_SELL
                 label = f"TP{i+1}_MKT"
                 order_type_str = "MARKET"
-            else:
-                # Limit order -- price has moved away, wait for it to come back
+            elif order_mode == "LIMIT":
+                # Limit order -- price needs to retrace to entry
                 price = round(entry, digits)
                 action = mt5.TRADE_ACTION_PENDING
                 if direction == "BUY":
-                    order_type = mt5.ORDER_TYPE_BUY_LIMIT
+                    order_type = mt5.ORDER_TYPE_BUY_LIMIT   # Price above -> wait for drop
                 else:
-                    order_type = mt5.ORDER_TYPE_SELL_LIMIT
+                    order_type = mt5.ORDER_TYPE_SELL_LIMIT   # Price below -> wait for rise
                 label = f"TP{i+1}_LMT"
                 order_type_str = "LIMIT"
+            else:
+                # Stop order -- price needs to move through entry
+                price = round(entry, digits)
+                action = mt5.TRADE_ACTION_PENDING
+                if direction == "BUY":
+                    order_type = mt5.ORDER_TYPE_BUY_STOP    # Price below -> wait for rise
+                else:
+                    order_type = mt5.ORDER_TYPE_SELL_STOP    # Price above -> wait for drop
+                label = f"TP{i+1}_STP"
+                order_type_str = "STOP"
 
             request = {
                 "action": action,
@@ -466,7 +499,7 @@ class MT5Executor:
             if result and result.retcode == mt5.TRADE_RETCODE_DONE:
                 trades_placed += 1
 
-                if use_market:
+                if order_mode == "MARKET":
                     fill_price = result.price
                     slippage = round(abs(fill_price - entry), digits)
                     group_tickets.append(result.order)
@@ -499,10 +532,10 @@ class MT5Executor:
                         "comment": label,
                     })
                 else:
-                    # Limit order placed successfully -- track for auto-cancel
+                    # Pending order (limit or stop) placed -- track for auto-cancel
                     limit_tickets.append(result.order)
 
-                    log.info(f"  [LIMIT] Trade {i+1}/{num_trades} | {label} | "
+                    log.info(f"  [{order_type_str}] Trade {i+1}/{num_trades} | {label} | "
                              f"Order #{result.order} @ {price} | "
                              f"{lots} lots | SL:{sl} TP:{tp} | Expires in 2min")
 
@@ -520,7 +553,7 @@ class MT5Executor:
                         "lots": lots,
                         "order_type": order_type_str,
                         "ticket": result.order,
-                        "status": "LIMIT_PLACED",
+                        "status": f"{order_type_str}_PLACED",
                         "risk_pct": round(risk_per_trade, 4),
                         "balance_at_trade": round(account_now.balance, 2),
                         "equity_at_trade": round(account_now.equity, 2),
@@ -582,8 +615,9 @@ class MT5Executor:
                     "direction": direction,
                     "symbol": symbol,
                     "tps": [tps[i] for i in range(len(limit_tickets))],
+                    "order_type_str": order_type_str,  # "LIMIT" or "STOP"
                 })
-                log.info(f"  Registered {len(limit_tickets)} limit orders -- auto-cancel in 2 minutes")
+                log.info(f"  Registered {len(limit_tickets)} {order_type_str.lower()} orders -- auto-cancel in 2 minutes")
 
             return True
         return False
@@ -685,8 +719,8 @@ class MT5Executor:
 
     def monitor_pending_limits(self):
         """
-        Cancel unfilled limit orders after 2 minutes.
-        If a limit order filled before the timeout, register it for SL management.
+        Cancel unfilled pending orders (limit or stop) after 2 minutes.
+        If an order filled before the timeout, register it for SL management.
         """
         if not self.initialized or not self.pending_limits:
             return
@@ -699,6 +733,7 @@ class MT5Executor:
             tickets = group["tickets"]
             created = group["created"]
             elapsed = (now - created).total_seconds()
+            otype = group.get("order_type_str", "LIMIT")  # backwards compat
 
             still_pending = []
             filled_tickets = []
@@ -717,7 +752,7 @@ class MT5Executor:
                         filled_tickets.append(ticket)
                         if i < len(group["tps"]):
                             filled_tps.append(group["tps"][i])
-                        log.info(f"  [OK] Limit order #{ticket} FILLED")
+                        log.info(f"  [OK] {otype} order #{ticket} FILLED")
 
                         journal.log_trade({
                             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -726,7 +761,7 @@ class MT5Executor:
                             "signal_entry": group["entry"],
                             "fill_price": position[0].price_open,
                             "ticket": ticket,
-                            "status": "LIMIT_FILLED",
+                            "status": f"{otype}_FILLED",
                             "comment": f"Filled after {elapsed:.0f}s",
                         })
 
@@ -750,7 +785,7 @@ class MT5Executor:
                     }
                     result = mt5.order_send(cancel_request)
                     if result and result.retcode == mt5.TRADE_RETCODE_DONE:
-                        log.info(f"  [CANCEL] Limit order #{ticket} cancelled after 2 minutes")
+                        log.info(f"  [CANCEL] {otype} order #{ticket} cancelled after 2 minutes")
 
                         journal.log_trade({
                             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -758,7 +793,7 @@ class MT5Executor:
                             "direction": group["direction"],
                             "signal_entry": group["entry"],
                             "ticket": ticket,
-                            "status": "LIMIT_CANCELLED",
+                            "status": f"{otype}_CANCELLED",
                             "comment": "2min timeout",
                         })
                     else:
@@ -843,7 +878,8 @@ async def run_copier():
     account = executor.mt5.account_info()
     log.info("-------------------------------------------")
     log.info(f"  TELEGRAM -> MT5 COPIER RUNNING [{ACCOUNT_KEY}]")
-    log.info("  ** MARKET EXECUTION ONLY **")
+    log.info("  ** MARKET / LIMIT / STOP EXECUTION **")
+    log.info(f"  Lot sizing:     Based on INITIAL balance (${executor.initial_balance:.2f})")
     log.info(f"  Groups:         {', '.join(group_names)}")
     log.info(f"  Account:        {account.login}")
     log.info(f"  Balance:        ${account.balance:.2f}")

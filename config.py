@@ -7,16 +7,25 @@ PHONE_NUMBER = "+6588061758"
 
 # --- Monitoring Groups ---
 # Now using a LIST of IDs to monitor multiple groups
-SIGNAL_GROUPS = [-1002703780292, -1003826328671]
+SIGNAL_GROUPS = {
+    "Verity": [-1002703780292, -1003826328671],
+    "JEM": [-1001601284344]
+} 
 
 # --- Trading Accounts ---
 # Dictionary to store credentials for different accounts
 ACCOUNTS = {
-    "PROP_FIRM_1": {
-        "login": 748095,
+    "PROP_FIRM_2": {
+        "login": 748095, # 6k acc
         "password": "@^9YdjS3",
         "server": "FTTrading-Server",
         "path": r"C:\trading\JM\MetaTrader 5\terminal64.exe"
+    },
+    "PROP_FIRM_1": {
+        "login": 760870, # 100k acc
+        "password": "$S$p3k4Q",
+        "server": "FTTrading-Server",
+        "path": r"C:\trading\Prop_firm_2\MetaTrader 5\terminal64.exe"
     },
     "JM_LIVE": {
         "login": 1150034468, # Update with your real login
@@ -24,4 +33,5 @@ ACCOUNTS = {
         "server": "JustMarkets-Live2",
         "path": r"C:\trading\Prop_firm\MetaTrader 5\terminal64.exe"
     }
+
 }
