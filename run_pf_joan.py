@@ -45,8 +45,8 @@ if sys.platform == "win32":
 # CONFIG
 # ══════════════════════════════════════════════════════════════
 
-ACCOUNT_KEY      = "PROP_FIRM_1"
-SESSION_NAME     = "copier_session_pf"
+ACCOUNT_KEY      = "PROP_FIRM_2"
+SESSION_NAME     = "copier_session_pf_joan"
 LOG_FILE         = "copier_log_pf.txt"
 CSV_FILE         = "trade_journal_pf.csv"
 GROUP_NAME       = "Joan"
@@ -356,7 +356,7 @@ class MT5Executor:
             log.error("Failed to get account info")
             return False
 
-        self.initial_balance = 100000.00  # account.balance
+        self.initial_balance = 15000.00  # account.balance
         self.initialized = True
 
         log.info(f"MT5 Connected | Account: {account.login} | "

@@ -44,7 +44,7 @@ if sys.platform == "win32":
 # │  CHANGE THESE 4 LINES WHEN COPYING TO THE OTHER SCRIPT  │
 # └─────────────────────────────────────────────────────────┘
 ACCOUNT_KEY      = "JM_LIVE"              # was "JM_LIVE"
-SESSION_NAME     = "copier_session_pf"        # was "copier_session_jm"
+SESSION_NAME     = "copier_session_jm"        # was "copier_session_jm"
 LOG_FILE         = "copier_log_pf.txt"        # was "copier_log_jm.txt"
 CSV_FILE         = "trade_journal_pf.csv"     # was "trade_journal_jm.csv"
 GROUP_NAME       = "Verity"  
